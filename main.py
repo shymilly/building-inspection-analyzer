@@ -9,21 +9,7 @@ import warnings
 warnings.filterwarnings('ignore')
 import json
 from typing import Dict, List, Any, Tuple, Optional
-
-
-try:
-    import pytesseract
-    from PIL import Image
-    import fitz  # PyMuPDF
-    
-    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-    OCR_AVAILABLE = True
-except ImportError as e:
-    OCR_AVAILABLE = False
-    print(f"{e}")
-except Exception as e:
-    OCR_AVAILABLE = False
-    print(f"Ошибка настройки OCR: {e}")
+from pdf_extraction import extract_pdf
 
 
 def load_russian_words():
@@ -456,41 +442,8 @@ def add_reinforcement_info(all_constructs: List[Dict]) -> List[Dict]:
     return all_constructs
 
 def analyze_pdf(pdf_path, use_ml=True, collect_all_citations=False):
-    full_text = ""
-    
-    try:
-        with open(pdf_path, 'rb') as file:
-            reader = pypdf.PdfReader(file)
-            for page in reader.pages:
-                text = page.extract_text() or ""
-                if text:
-                    full_text += fix_pdf_text(text) + " "
-    except Exception as e:
-        print(f"Ошибка чтения PDF: {e}")
-    
-    if len(full_text.strip()) < 500 and OCR_AVAILABLE:
-        try:
-            doc = fitz.open(pdf_path)
-            for page_num in range(min(len(doc), 30)): 
-                page = doc[page_num]
-                pix = page.get_pixmap()
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                page_text = pytesseract.image_to_string(img, lang='rus')
-                full_text += fix_pdf_text(page_text) + " "
-            doc.close()
-        except Exception as e:
-            print(f" OCR ошибка: {e}")
-    
-    if len(full_text.strip()) < 100:
-        print(f"  Не удалось извлечь текст из {pdf_path}")
-        return {
-            'sections': {},
-            'all_constructs': [],
-            'has_collapse': False,
-            'total_constructs': 0
-        }
-    
-    
+    extraction = extract_pdf(pdf_path)
+    full_text = "\n\n".join(fix_pdf_text(page['text']) for page in extraction['pages'])
     full_text = smart_clean_text(full_text)
     #full_text = restore_spaces(full_text)
    
@@ -527,7 +480,13 @@ def analyze_pdf(pdf_path, use_ml=True, collect_all_citations=False):
         'sections': section_results,
         'all_constructs': all_constructs,
         'has_collapse': total_collapse,
-        'total_constructs': len(all_constructs)
+        'total_constructs': len(all_constructs),
+        'extraction': {
+            'version': extraction['version'],
+            'total_pages': extraction['total_pages'],
+            'ocr_pages': extraction['ocr_pages'],
+            'complete': extraction['complete'],
+        },
     }
 
 def extract_section(text: str) -> Dict[str, str]:
@@ -896,6 +855,12 @@ def calculate_priority(analysis_result, has_court_order=False):
             'reason': 'Обнаружена угроза обрушения' if analysis_result['has_collapse'] else 'Судебное решение',
             'details': {'has_collapse': analysis_result['has_collapse'], 'has_court_order': has_court_order}
         }
+
+    if not analysis_result.get('all_constructs'):
+        raise ValueError(
+            'Конструкции не найдены: оценка состояния не установлена. '
+            'Проверьте извлечённый текст и формат отчёта.'
+        )
     
     
     total_weight = 0
@@ -919,8 +884,6 @@ def calculate_priority(analysis_result, has_court_order=False):
     
     if total_weight == 0:
         all_constructs = analysis_result['all_constructs']
-        if not all_constructs:
-            return {'priority': 'НИЗКИЙ', 'color': '🟢', 'score': 0, 'health_index': 100, 'reason': 'Конструкции не найдены'}
         
         status_counts = defaultdict(int)
         for c in all_constructs:

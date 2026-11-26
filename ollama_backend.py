@@ -8,6 +8,9 @@ import requests
 from jsonschema import validate
 
 
+DEFAULT_MODEL = "qwen3.5:27b-q4_K_M"
+
+
 class LLMUnavailable(RuntimeError):
     pass
 
@@ -15,7 +18,7 @@ class LLMUnavailable(RuntimeError):
 class OllamaLLMEngine:
     """Локальный backend. loaded означает проверку наличия модели."""
 
-    def __init__(self):
+    def __init__(self, model_name: str | None = None):
         self.base_url = os.getenv(
             "LLM_BASE_URL", "http://127.0.0.1:11434"
         ).rstrip("/")
@@ -29,9 +32,10 @@ class OllamaLLMEngine:
         ):
             raise ValueError("Для этого backend нужен локальный HTTP URL")
 
-        self.model_name = os.getenv("LLM_MODEL", "qwen3.5:9b")
+        self.model_name = model_name or os.getenv("LLM_MODEL", DEFAULT_MODEL)
         self.num_ctx = int(os.getenv("LLM_NUM_CTX", "4096"))
-        self.timeout = float(os.getenv("LLM_TIMEOUT", "180"))
+        default_timeout = "600" if self.model_name.startswith("qwen3.5:27b") else "180"
+        self.timeout = float(os.getenv("LLM_TIMEOUT", default_timeout))
         self.think = os.getenv("LLM_THINK", "false").lower() == "true"
         if self.num_ctx < 1024 or self.timeout <= 0:
             raise ValueError("Некорректный контекст или таймаут")

@@ -14,8 +14,10 @@ data/*.db-wal
 data/*.db-shm
 backups/
 llm_cache/
+tools/tessdata/*.traineddata
 
 # Generated audit evidence; publish the written review separately.
+analysis_outputs/
 analysis_outputs/*_extracted.txt
 analysis_outputs/*_program_result.json
 analysis_outputs/page_*.png

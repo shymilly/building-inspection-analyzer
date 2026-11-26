@@ -41,7 +41,7 @@ Pygments==2.21.0
 pymupdf==2.0
 pymupdf4llm==2.0
 pymupdf_layout==2.0
-pypdf==6.21.2
+pypdf[crypto]==6.21.2
 pytesseract==0.3.13
 python-dateutil==2.9.0.post0
 python-multipart==0.0.32

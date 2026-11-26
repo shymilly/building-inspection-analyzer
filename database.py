@@ -93,6 +93,8 @@ class Database:
         ))
 
     
+        # Reanalysis replaces child rows instead of adding duplicate constructs.
+        cursor.execute("DELETE FROM constructs WHERE report_id = ?", (report_id,))
         constructs = report_data.get('constructs', [])
         for c in constructs:
             cursor.execute("""

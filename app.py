@@ -1,4 +1,5 @@
-from ollama_backend import LLMUnavailable
+from ollama_backend import DEFAULT_MODEL, LLMUnavailable
+from pdf_extraction import extract_pdf
 import streamlit as st
 import pandas as pd
 import os
@@ -32,25 +33,39 @@ SUMMARIES_DIR = DATA_DIR / "summaries"
 for dir_path in [DATA_DIR, REPORTS_DIR, SUMMARIES_DIR]:
     dir_path.mkdir(parents=True, exist_ok=True)
 
-@st.cache_resource
-def get_analyzer():
+selected_model = None
+if os.getenv("LLM_PROVIDER", "ollama") == "ollama":
+    preferred_model = os.getenv("LLM_MODEL", DEFAULT_MODEL)
+    model_choices = list(dict.fromkeys([
+        preferred_model, "qwen3.5:27b-q4_K_M", "qwen3.5:9b", "qwen3.5:4b",
+    ]))
+    selected_model = st.sidebar.selectbox(
+        "Локальная модель",
+        model_choices,
+        help=(
+            "Выбор применяется к следующему анализу. Для сохранённых отчётов "
+            "включите повторный анализ. Модель должна быть установлена в Ollama."
+        ),
+    )
+
+@st.cache_resource(max_entries=1)
+def get_analyzer(model_name):
     analyzer = ReportAnalyzer(
         use_llm=True,
         use_gpu=False,  # Параметр старого backend; GPU Ollama он не отключает.
         use_llm_for_limited=True,
+        llm_model=model_name,
     )
     analyzer.llm_engine.load()
     return analyzer
 
 try:
-    analyzer = get_analyzer()
+    analyzer = get_analyzer(selected_model)
 except LLMUnavailable as exc:
     st.error(str(exc))
     st.info("Проверьте Ollama и наличие выбранной локальной модели.")
     st.stop()
     
-analyzer = get_analyzer()
-
 def clean_folder_name(name):
     if not name:
         return "unknown"
@@ -572,10 +587,15 @@ col_left, col_right = st.columns([1, 2])
 
 with col_left:
     uploaded_files = st.file_uploader("Выберите PDF-файл", type=['pdf'], accept_multiple_files=True)
+    force_reanalyze = st.checkbox(
+        "Повторно анализировать сохранённые отчёты",
+        help="Пустые результаты автоматически анализируются заново.",
+    )
     analyze_btn = st.button("Анализировать", type="primary", use_container_width=True, disabled=not uploaded_files)
     
     if st.button("Очистить результат", use_container_width=True):
         st.session_state.analysis_result = None
+        st.session_state.batch_messages = []
         st.session_state.comparison_mode = False
         st.session_state.compare_reports = []
         st.session_state.force_reanalyze = False
@@ -590,7 +610,7 @@ if analyze_btn and uploaded_files:
     
     for i, uploaded_file in enumerate(uploaded_files):
         status_text.text(f"Обработка {i+1}/{len(uploaded_files)}: {uploaded_file.name}")
-        
+        tmp_path = None
         try:
             pdf_content = uploaded_file.getvalue()
             report_hash = get_report_hash(pdf_content)
@@ -600,49 +620,21 @@ if analyze_btn and uploaded_files:
                 tmp.write(pdf_content)
                 tmp_path = tmp.name
             
-            import pypdf
-            full_text = ""
-            text_preview = ""
-            
-            
-            try:
-                with open(tmp_path, 'rb') as f:
-                    reader = pypdf.PdfReader(f)
-                    for page in reader.pages:
-                        page_text = page.extract_text() or ""
-                        text_preview += page_text[:500]
-                        full_text += page_text
-            except Exception as e:
-                print(f"pypdf ошибка: {e}")
-            
-            
-            if len(full_text.strip()) < 500:
-                try:
-                    import pytesseract
-                    from PIL import Image
-                    import fitz
-                    
-                    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-                    
-                    doc = fitz.open(tmp_path)
-                    for page_num in range(min(len(doc), 30)):
-                        page = doc[page_num]
-                        pix = page.get_pixmap()
-                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                        page_text = pytesseract.image_to_string(img, lang='rus')
-                        full_text += page_text + " "
-                        text_preview += page_text[:500]
-                    doc.close()
-                    print("  OCR отработал для определения building_id")
-                except Exception as e:
-                    print(f" OCR ошибка: {e}")
+            extraction = extract_pdf(
+                tmp_path,
+                progress=lambda page, total: status_text.text(
+                    f"Чтение {uploaded_file.name}: страница {page}/{total}"
+                ),
+            )
+            full_text = extraction['full_text']
+            text_preview = "\n".join(page['text'][:500] for page in extraction['pages'])
             
             building_id = get_building_id(text_preview)
             st.session_state.text_preview = full_text[:2000]
             
             existing = db.get_report_by_hash(report_hash, building_id)
             
-            if existing:
+            if existing and existing.get('total_constructs', 0) > 0 and not force_reanalyze:
             
                 st.session_state.all_results.append({
                     'type': 'existing',
@@ -751,19 +743,16 @@ if analyze_btn and uploaded_files:
                 
                 results_summary.append(f"{uploaded_file.name} — проанализирован")
             
-            os.unlink(tmp_path)
-            progress_bar.progress((i + 1) / len(uploaded_files))
-            
         except Exception as e:
-            results_summary.append(f"{uploaded_file.name} — ошибка: {str(e)[:50]}")
+            results_summary.append(f"{uploaded_file.name} — ошибка: {e}")
             continue
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            progress_bar.progress((i + 1) / len(uploaded_files))
     
     status_text.text("Обработка завершена!")
-    for line in results_summary:
-        if line.startswith("✅"):
-            st.success(line)
-        else:
-            st.error(line)
+    st.session_state.batch_messages = results_summary
     
     st.info(f"Обработано {len(uploaded_files)} файлов")
 
@@ -778,6 +767,12 @@ if analyze_btn and uploaded_files:
 
 
 
+
+for message in st.session_state.get('batch_messages', []):
+    if " — ошибка:" in message:
+        st.error(message)
+    else:
+        st.success(message)
 
 if st.session_state.get('show_detail', False):
     if 'comparison_building_id' not in st.session_state:

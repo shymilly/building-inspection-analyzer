@@ -763,6 +763,7 @@ class ReportAnalyzer:
         use_gpu: bool = True,
         use_llm_for_limited: bool = False,
         db_path: str = "data/reports.db",
+        llm_model: Optional[str] = None,
     ):
         self.use_llm = use_llm
         self.use_gpu = use_gpu
@@ -777,7 +778,7 @@ class ReportAnalyzer:
         provider = os.getenv("LLM_PROVIDER", "ollama")
         if self.use_llm:
             if provider == "ollama":
-                self.llm_engine = OllamaLLMEngine()
+                self.llm_engine = OllamaLLMEngine(model_name=llm_model)
             elif provider == "transformers":
                 self.llm_engine = LLMEngine(use_gpu=self.use_gpu)
             else:
